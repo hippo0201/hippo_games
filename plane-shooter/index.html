@@ -53,17 +53,27 @@
   const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 
   // ===== 游戏状态机 =====
+  const BOMB_KILLS = 15;
   const state = {
     mode: 'menu',          // menu | playing | paused | over
     score: 0,
     best: 0,
     level: 1,
     kills: 0,
+    bombCharge: 0,
     time: 0,
     spawnTimer: 0,
+    waveTimer: 2.6,
+    nextBossKills: 14,
+    bossWarn: 0,
+    bossWarnBeep: 0,
+    overLock: 0,
+    muted: false,
     fps: 60,
     // --- 打击感反馈层 ---
-    shake: 0,          // 镜头震动强度(像素)
+    trauma: 0,         // 创伤值(0..1),用于平方衰减平滑震屏
+    shakePhase: 0,     // 震屏正弦相位
+    shake: 0,          // 镜头震动强度(像素,由 trauma^2 导出)
     hitStop: 0,        // 顿帧剩余秒数:命中瞬间冻住世界,是打击感第一要素
     timeScale: 1,      // 慢动作倍率
     slowmo: 0,         // 慢动作剩余秒数
@@ -100,7 +110,10 @@
   const popupPool = [];
 
   // ===== 打击感反馈原语 =====
-  const shake = (a) => { if (a > state.shake) state.shake = a; };
+  const shake = (a) => {
+    state.trauma = clamp(state.trauma + clamp(a / 28, 0.04, 1), 0, 1);
+    state.shake = state.trauma * state.trauma * 24;
+  };
   const hitStop = (s) => { if (s > state.hitStop) state.hitStop = s; };
   const flash = (a) => { if (a > state.flash) state.flash = a; };
   const slowmo = (scale, dur) => { state.timeScale = scale; state.slowmo = Math.max(state.slowmo, dur); };
@@ -162,7 +175,9 @@
     if (!keys[k]) {
       if (k === 'p' && (state.mode === 'playing' || state.mode === 'paused')) togglePause();
       if (k === 'r') { if (state.mode !== 'menu') reset(); }
-      if ((k === 'enter' || k === ' ') && (state.mode === 'menu' || state.mode === 'over')) start();
+      if (k === 'm') state.muted = !state.muted;
+      if ((k === 'b' || k === 'shift') && state.mode === 'playing') triggerBomb();
+      if ((k === 'enter' || k === ' ') && (state.mode === 'menu' || (state.mode === 'over' && state.overLock <= 0))) start();
     }
     keys[k] = true;
     unlockAudio();
@@ -174,10 +189,21 @@
     return { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
   }
   canvas.addEventListener('pointerdown', (e) => {
-    const p = toGame(e);
-    input.px = p.x; input.py = p.y; input.pointerDown = true;
     unlockAudio();
-    if (state.mode === 'menu' || state.mode === 'over') start();
+    const p = toGame(e);
+    if (p.x >= W - 50 && p.x <= W - 6 && p.y >= H - 38 && p.y <= H - 6) {
+      state.muted = !state.muted;
+      e.preventDefault();
+      return;
+    }
+    if (state.mode === 'paused') { togglePause(); e.preventDefault(); return; }
+    if (state.mode === 'playing' && state.bombCharge >= BOMB_KILLS && p.x >= 10 && p.x <= 145 && p.y >= 50 && p.y <= 82) {
+      triggerBomb();
+      e.preventDefault();
+      return;
+    }
+    input.px = p.x; input.py = p.y; input.pointerDown = true;
+    if (state.mode === 'menu' || (state.mode === 'over' && state.overLock <= 0)) start();
     e.preventDefault();
   });
   canvas.addEventListener('pointermove', (e) => {
@@ -199,7 +225,7 @@
     if (C) { try { ac = new C(); } catch (e) { ac = null; } }
   }
   function sfx(freq, dur, type, vol, slideTo) {
-    if (!ac || state.mode === 'paused') return;
+    if (!ac || state.muted || state.mode === 'paused') return;
     const t = ac.currentTime;
     const o = ac.createOscillator(), g = ac.createGain();
     o.type = type || 'square';
@@ -224,7 +250,7 @@
     return noiseBuf;
   }
   function noise(dur, vol, from, to) {
-    if (!ac || state.mode === 'paused') return;
+    if (!ac || state.muted || state.mode === 'paused') return;
     const t = ac.currentTime;
     const src = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
     src.buffer = getNoise();
@@ -249,6 +275,11 @@
   const sfxHurt = () => { sfx(150, .3, 'sawtooth', .12, 55); noise(.3, .2, 900, 90); };
   const sfxPickup = () => { sfx(680, .1, 'triangle', .09, 1300); sfx(1020, .12, 'triangle', .05, 1600); };
   const sfxBigBoom = () => { noise(.75, .3, 1400, 60); sfx(70, .6, 'sine', .18, 32); };
+  const sfxBomb = () => { sfx(110, .65, 'sine', .2, 32); sfx(880, .25, 'triangle', .08, 220); noise(.65, .28, 2400, 80); };
+  const sfxWarning = () => {
+    sfx(520, .26, 'sawtooth', .09, 880);
+    setTimeout(() => { if (state.mode === 'playing' && !state.muted) sfx(880, .26, 'triangle', .08, 520); }, 270);
+  };
 
   // ===== 敌机 =====
   const ENEMY_KINDS = {
@@ -258,22 +289,83 @@
     boss:    { w: 96, h: 58, hp: 26, vy: 55, score: 300, color: '#ff4d6d', drop: 1 }
   };
 
-  function spawnEnemy(kind) {
+  function spawnEnemy(kind, opts) {
     const k = ENEMY_KINDS[kind];
     const lvl = state.level;
     const hpScale = kind === 'boss' ? 1 + (lvl - 1) * 0.45 : 1 + Math.floor((lvl - 1) / 2) * 0.5;
+    const o = opts || {};
+    const hp = Math.ceil(k.hp * hpScale);
     const e = {
       kind, w: k.w, h: k.h, color: k.color,
-      x: rand(k.w, W - k.w), y: -k.h,
-      vy: k.vy * (1 + lvl * 0.05), vx: 0,
-      hp: Math.ceil(k.hp * hpScale), maxHp: Math.ceil(k.hp * hpScale),
-      score: k.score, t: rand(0, 6), fireTimer: rand(.6, 1.8),
+      x: o.x != null ? o.x : rand(k.w, W - k.w),
+      y: o.y != null ? o.y : -k.h,
+      vy: o.vy != null ? o.vy : k.vy * (1 + lvl * 0.05),
+      vx: o.vx != null ? o.vx : 0,
+      hp, maxHp: hp, dispHp: hp,
+      score: k.score,
+      t: o.t != null ? o.t : rand(0, 6),
+      fireTimer: rand(.6, 1.8),
       alive: true, entering: true,
-      flash: 0, squash: 0        // 受击闪白与挤压形变
+      flash: 0, squash: 0,        // 受击闪白与挤压形变
+      pattern: o.pattern || null,
+      maxVy: o.maxVy || 0
     };
-    if (kind === 'weaver') e.amp = rand(40, 90);
-    if (kind === 'boss') { e.dir = 1; e.y = -k.h - 10; e.targetY = 90; }
+    if (kind === 'weaver') e.amp = o.amp != null ? o.amp : rand(40, 90);
+    if (kind === 'boss') { e.dir = 1; e.y = -k.h - 10; e.targetY = 90; e.enraged = false; e.volley = 0; }
     enemies.push(e);
+    return e;
+  }
+
+  function spawnFormation(type) {
+    const lvl = state.level;
+    if (!type) {
+      const pool = lvl >= 3 ? ['v', 'sweep', 'pincer', 'escort'] : ['v', 'sweep', 'pincer'];
+      type = pool[Math.floor(Math.random() * pool.length)];
+    }
+    if (type === 'v') {
+      const cx = rand(110, W - 110);
+      const baseVy = 115 + lvl * 5;
+      for (let i = -2; i <= 2; i++) {
+        const lead = i === 0;
+        const kind = lead ? (lvl >= 3 ? 'gunner' : lvl >= 2 ? 'weaver' : 'scout') : (lvl >= 4 && Math.abs(i) === 1 ? 'weaver' : 'scout');
+        spawnEnemy(kind, { x: cx + i * 40, y: -28 - Math.abs(i) * 32, vy: baseVy, amp: 0 });
+      }
+    } else if (type === 'sweep') {
+      const dir = Math.random() < .5 ? 1 : -1;
+      const startY = rand(55, 145);
+      const count = lvl >= 3 ? 5 : 4;
+      const vx = dir * (155 + lvl * 8);
+      for (let i = 0; i < count; i++) {
+        const kind = (lvl >= 3 && i === 0) ? 'weaver' : 'scout';
+        spawnEnemy(kind, {
+          x: dir > 0 ? -24 - i * 44 : W + 24 + i * 44,
+          y: startY - i * 22,
+          vx, vy: 52, pattern: 'sweep', amp: 0
+        });
+      }
+    } else if (type === 'pincer') {
+      const pairs = lvl >= 3 ? 3 : 2;
+      const speedX = 190 + lvl * 7;
+      const maxVy = 145 + lvl * 6;
+      for (let k = 0; k < pairs; k++) {
+        const kind = (lvl >= 3 && k === pairs - 1) ? 'weaver' : 'scout';
+        for (const s of [-1, 1]) {
+          spawnEnemy(kind, {
+            x: s < 0 ? -24 - k * 34 : W + 24 + k * 34,
+            y: 55 + k * 42,
+            vx: -s * speedX, vy: 62, maxVy, pattern: 'pincer', amp: 0
+          });
+        }
+      }
+    } else if (type === 'escort') {
+      const cx = rand(105, W - 105);
+      const vy = 82 + lvl * 4;
+      spawnEnemy('gunner', { x: cx, y: -48, vy });
+      for (const s of [-1, 1]) {
+        spawnEnemy('scout', { x: cx + s * 44, y: -22, vy });
+        spawnEnemy('weaver', { x: cx + s * 64, y: -76, vy, amp: 24, t: s > 0 ? 0 : Math.PI });
+      }
+    }
   }
 
   function pickKind() {
@@ -286,9 +378,9 @@
   // ===== 流程控制 =====
   function reset() {
     state.mode = 'playing';
-    state.score = 0; state.level = 1; state.kills = 0;
-    state.time = 0; state.spawnTimer = 0; state.bossDone = false;
-    state.shake = 0; state.hitStop = 0; state.timeScale = 1; state.slowmo = 0;
+    state.score = 0; state.level = 1; state.kills = 0; state.bombCharge = 0;
+    state.time = 0; state.spawnTimer = 0; state.waveTimer = 2.6; state.nextBossKills = 14; state.bossWarn = 0; state.bossWarnBeep = 0; state.overLock = 0;
+    state.trauma = 0; state.shakePhase = 0; state.shake = 0; state.hitStop = 0; state.timeScale = 1; state.slowmo = 0;
     state.flash = 0; state.hurt = 0; state.combo = 0; state.comboTimer = 0;
     enemies.length = 0;
     for (const b of playerBullets) bulletPool.push(b); playerBullets.length = 0;
@@ -310,6 +402,7 @@
   }
   function gameOver() {
     state.mode = 'over';
+    state.overLock = 0.65;
     if (state.score > state.best) {
       state.best = state.score;
       try { localStorage.setItem('planeShooter.best', String(state.best)); } catch (e) { }
@@ -324,7 +417,14 @@
   // ===== 更新 =====
   // 反馈层的衰减一律用真实时间,顿帧期间镜头依然在震、白闪依然在退
   function decayFx(r) {
-    if (state.shake > 0) state.shake = Math.max(0, state.shake - r * 46);
+    if (state.overLock > 0) state.overLock = Math.max(0, state.overLock - r);
+    if (state.trauma > 0) {
+      state.trauma = Math.max(0, state.trauma - r * 1.45);
+      state.shakePhase += r * 34;
+      state.shake = state.trauma * state.trauma * 24;
+    } else {
+      state.shake = 0;
+    }
     if (state.flash > 0) state.flash = Math.max(0, state.flash - r * 3.4);
     if (state.hurt > 0) state.hurt = Math.max(0, state.hurt - r * 1.7);
     if (state.comboTimer > 0) { state.comboTimer -= r; if (state.comboTimer <= 0) state.combo = 0; }
@@ -335,6 +435,7 @@
     for (const e of enemies) {
       if (e.flash > 0) e.flash = Math.max(0, e.flash - r);
       if (e.squash > 0) e.squash = Math.max(0, e.squash - r * 7);
+      if (e.dispHp > e.hp) e.dispHp = Math.max(e.hp, e.dispHp - r * e.maxHp * 0.85);
     }
     for (const ring of rings) {
       ring.life -= r;
@@ -420,51 +521,100 @@
       player.cooldown = player.weapon === 3 ? 0.14 : 0.155;
       player.muzzle = 0.05;                       // 枪口火光
       player.recoil = 4.2;                        // 后坐(视觉)
-      shake(1.2);
       for (let i = 0; i < 2; i++) {
         spawnParticle(player.x + rand(-3, 3), player.y - 20, rand(-45, 45), rand(-170, -70), rand(.05, .1), rand(1, 2.2), '#f0f9ff');
       }
       sfxLaser();
     }
 
-    // --- 刷怪 ---
-    state.spawnTimer -= dt;
-    if (state.spawnTimer <= 0) {
-      spawnEnemy(pickKind());
-      state.spawnTimer = Math.max(0.28, 1.15 - state.level * 0.07) * rand(.75, 1.25);
-    }
-    if (state.kills > 0 && state.kills % 14 === 0 && !enemies.some(e => e.kind === 'boss') && !state.bossDone) {
-      spawnEnemy('boss'); state.bossDone = true; sfx(140, .6, 'sawtooth', .14, 90);
+    // --- 刷怪与波次 ---
+    const hasBoss = enemies.some(e => e.kind === 'boss');
+    if (state.bossWarn > 0) {
+      state.bossWarn -= dt;
+      state.bossWarnBeep -= dt;
+      if (state.bossWarnBeep <= 0 && state.bossWarn > 0.3) {
+        state.bossWarnBeep = 1.1;
+        sfxWarning();
+      }
+      if (state.bossWarn <= 0) {
+        state.bossWarn = 0;
+        spawnEnemy('boss');
+        shake(14);
+        sfx(140, .6, 'sawtooth', .14, 90);
+      }
+    } else {
+      state.waveTimer -= dt * (hasBoss ? 0.35 : 1);
+      if (state.waveTimer <= 0) {
+        spawnFormation();
+        state.waveTimer = Math.max(3.6, 6.2 - state.level * 0.25) * rand(.85, 1.15);
+        state.spawnTimer = Math.max(state.spawnTimer, 1.45);
+      }
+      state.spawnTimer -= dt * (hasBoss ? 0.45 : 1);
+      if (state.spawnTimer <= 0) {
+        spawnEnemy(pickKind());
+        state.spawnTimer = Math.max(0.28, 1.15 - state.level * 0.07) * rand(.75, 1.25);
+      }
+      if (state.kills >= state.nextBossKills && !hasBoss) {
+        state.bossWarn = 2.2;
+        state.bossWarnBeep = 1.1;
+        state.nextBossKills = Infinity;
+        sfxWarning();
+      }
     }
 
     // --- 敌机 ---
     for (const e of enemies) {
       e.t += dt;
       if (e.kind === 'boss') {
+        if (!e.enraged && e.hp <= e.maxHp * 0.5) {
+          e.enraged = true;
+          shake(16); flash(.22);
+          spawnPopup(e.x, e.y + 18, 'BOSS 狂暴!', '#fde68a', 18);
+          sfxWarning();
+        }
         if (e.y < e.targetY) { e.y += e.vy * dt; }
         else {
           e.entering = false;
-          e.x += e.dir * 70 * dt;
+          e.x += e.dir * (e.enraged ? 105 : 70) * dt;
           if (e.x < e.w / 2 + 10) e.dir = 1;
           if (e.x > W - e.w / 2 - 10) e.dir = -1;
         }
         e.fireTimer -= dt;
         if (e.fireTimer <= 0 && !e.entering) {
-          const n = 3 + Math.min(3, Math.floor(state.level / 2));
-          for (let i = 0; i < n; i++) {
-            const a = Math.PI / 2 + (i - (n - 1) / 2) * 0.26;
-            spawnBullet(true, e.x, e.y + e.h / 2, Math.cos(a) * 190, Math.sin(a) * 190, 1, '#fca5a5');
+          if (e.enraged && (e.volley++ % 2 === 1)) {
+            for (const s of [-1, 1]) {
+              const ox = e.x + s * e.w * .34, oy = e.y + e.h * .3;
+              const vx = player.x - ox, vy = Math.max(60, player.y - oy);
+              const m = Math.hypot(vx, vy) || 1;
+              spawnBullet(true, ox, oy, vx / m * 230, vy / m * 230, 1, '#fde68a');
+            }
+            e.fireTimer = Math.max(.45, 1.1 - state.level * .06);
+            sfx(420, .1, 'square', .07, 220);
+          } else {
+            const n = (e.enraged ? 4 : 3) + Math.min(3, Math.floor(state.level / 2));
+            for (let i = 0; i < n; i++) {
+              const a = Math.PI / 2 + (i - (n - 1) / 2) * (e.enraged ? 0.24 : 0.26);
+              spawnBullet(true, e.x, e.y + e.h / 2, Math.cos(a) * 190, Math.sin(a) * 190, 1, e.enraged ? '#fde68a' : '#fca5a5');
+            }
+            e.fireTimer = Math.max(e.enraged ? .48 : .55, (e.enraged ? 1.25 : 1.5) - state.level * .07);
+            sfx(300, .1, 'square', .07, 180);
           }
-          e.fireTimer = Math.max(.55, 1.5 - state.level * .07);
-          sfx(300, .1, 'square', .07, 180);
         }
       } else {
+        e.x += e.vx * dt;
         e.y += e.vy * dt;
-        if (e.kind === 'weaver') e.x += Math.cos(e.t * 2.4) * e.amp * dt;
-        e.x = clamp(e.x, e.w / 2, W - e.w / 2);
+        if (e.pattern === 'sweep') {
+          e.vy += 45 * dt;
+        } else if (e.pattern === 'pincer') {
+          e.vx *= Math.max(0, 1 - dt * 1.1);
+          e.vy = Math.min(e.maxVy || 160, e.vy + 120 * dt);
+        } else {
+          if (e.kind === 'weaver' && e.amp > 0) e.x += Math.cos(e.t * 2.4) * e.amp * dt;
+          e.x = clamp(e.x, e.w / 2, W - e.w / 2);
+        }
         if (e.kind === 'gunner') {
           e.fireTimer -= dt;
-          if (e.fireTimer <= 0 && e.y > 0 && e.y < H * .7) {
+          if (e.fireTimer <= 0 && e.y > 0 && e.y < H * .7 && e.x > 0 && e.x < W) {
             const vx = (player.x - e.x) * .9, vy = 230;
             const m = Math.hypot(vx, vy) || 1;
             spawnBullet(true, e.x, e.y + e.h / 2, vx / m * 210, vy / m * 210, 1, '#f0abfc');
@@ -474,6 +624,9 @@
         }
       }
       if (e.y > H + e.h) e.alive = false;
+      if (e.pattern === 'sweep' && ((e.vx > 0 && e.x > W + e.w * 2) || (e.vx < 0 && e.x < -e.w * 2))) {
+        e.alive = false;
+      }
     }
 
     // --- 子弹 ---
@@ -506,6 +659,87 @@
 
   const hit = (a, b) => Math.abs(a.x - b.x) * 2 < a.w + b.w && Math.abs(a.y - b.y) * 2 < a.h + b.h;
 
+  function killEnemy(e, fromBomb) {
+    const heavy = e.kind === 'boss';
+    e.alive = false;
+    state.kills++;
+    if (!fromBomb && state.bombCharge < BOMB_KILLS) {
+      state.bombCharge++;
+      if (state.bombCharge === BOMB_KILLS) {
+        spawnPopup(player.x, player.y - 30, '大招就绪! [B]', '#fde68a', 17);
+        sfxPickup();
+      }
+    }
+    state.combo++; state.comboTimer = 1.5;
+    const mult = Math.min(4, 1 + Math.floor(state.combo / 4) * 0.5);
+    const gained = Math.round(e.score * mult);
+    state.score += gained;
+
+    // 死亡演出:双层爆屑 + 金属碎片 + 冲击波环 + 顿帧 + 震屏
+    boom(e.x, e.y, heavy ? 46 : 16, e.color, heavy ? 1.9 : 1.15);
+    boom(e.x, e.y, heavy ? 24 : 8, '#fde68a', heavy ? 1.5 : .9);
+    for (let i = 0; i < (heavy ? 10 : 4); i++) {
+      const a = rand(0, Math.PI * 2), s = rand(90, 260);
+      spawnParticle(e.x, e.y, Math.cos(a) * s, Math.sin(a) * s + 60, rand(.5, .95), rand(1.6, 3.4), '#94a3b8');
+    }
+    spawnRing(e.x, e.y, heavy ? 220 : 52, heavy ? .6 : .3, heavy ? 'rgba(255,77,109,.85)' : 'rgba(255,255,255,.7)', heavy ? 6 : 3);
+    spawnPopup(e.x, e.y - 10, '+' + gained + (mult > 1 ? ' ×' + mult : ''), mult > 1 ? '#fbbf24' : '#e2e8f0', mult > 1 ? 17 : 14);
+    shake(heavy ? 24 : 6.5);
+    hitStop(heavy ? .14 : .045);
+    if (heavy) {
+      state.nextBossKills = state.kills + 14;
+      flash(.6); slowmo(.32, .9);
+      spawnRing(e.x, e.y, 340, .9, 'rgba(253,230,138,.8)', 10);
+      sfxBigBoom();
+    } else if (!fromBomb) {
+      flash(.07);
+      sfxKill(state.combo);
+    }
+    if (Math.random() < ENEMY_KINDS[e.kind].drop) dropPowerup(e.x, e.y);
+  }
+
+  function triggerBomb() {
+    if (state.mode !== 'playing' || state.bombCharge < BOMB_KILLS) return;
+    state.bombCharge = 0;
+    player.invuln = Math.max(player.invuln, 1.2);
+
+    // 清空全屏敌机子弹
+    for (const b of enemyBullets) {
+      if (!b.alive) continue;
+      b.alive = false;
+      spawnParticle(b.x, b.y, rand(-40, 40), rand(-40, 40), rand(.15, .3), rand(1.5, 2.8), '#67e8f9');
+    }
+
+    // 打击全屏敌机
+    for (const e of enemies) {
+      if (!e.alive) continue;
+      if (e.kind === 'boss') {
+        const dmg = Math.max(12, Math.ceil(e.maxHp * 0.4));
+        e.hp -= dmg;
+        if (e.hp <= 0) {
+          killEnemy(e, true);
+        } else {
+          e.flash = .14;
+          e.squash = 1.4;
+          spawnPopup(e.x, e.y - 16, '-' + dmg, '#38bdf8', 18);
+          boom(e.x, e.y, 20, '#fde68a', 1.3);
+        }
+      } else {
+        e.hp = 0;
+        killEnemy(e, true);
+      }
+    }
+
+    // 全屏冲击波演出
+    spawnRing(player.x, player.y, 260, .45, 'rgba(255,255,255,.95)', 7);
+    spawnRing(player.x, player.y, 400, .6, 'rgba(253,230,138,.85)', 8);
+    spawnRing(player.x, player.y, 520, .75, 'rgba(56,189,248,.85)', 9);
+    boom(player.x, player.y, 45, '#fde68a', 2.2);
+    spawnPopup(W / 2, H * .42, '全屏炸弹！', '#fde68a', 24);
+    shake(26); flash(.55); hitStop(.12); slowmo(.35, .55);
+    sfxBomb();
+  }
+
   function collide() {
     // 玩家子弹 → 敌机
     for (const b of playerBullets) {
@@ -518,34 +752,7 @@
           const heavy = e.kind === 'boss';
 
           if (e.hp <= 0) {
-            e.alive = false;
-            state.kills++;
-            state.combo++; state.comboTimer = 1.5;
-            const mult = Math.min(4, 1 + Math.floor(state.combo / 4) * 0.5);
-            const gained = Math.round(e.score * mult);
-            state.score += gained;
-
-            // 死亡演出:双层爆屑 + 金属碎片 + 冲击波环 + 顿帧 + 震屏
-            boom(e.x, e.y, heavy ? 46 : 16, e.color, heavy ? 1.9 : 1.15);
-            boom(e.x, e.y, heavy ? 24 : 8, '#fde68a', heavy ? 1.5 : .9);
-            for (let i = 0; i < (heavy ? 10 : 4); i++) {
-              const a = rand(0, Math.PI * 2), s = rand(90, 260);
-              spawnParticle(e.x, e.y, Math.cos(a) * s, Math.sin(a) * s + 60, rand(.5, .95), rand(1.6, 3.4), '#94a3b8');
-            }
-            spawnRing(e.x, e.y, heavy ? 220 : 52, heavy ? .6 : .3, heavy ? 'rgba(255,77,109,.85)' : 'rgba(255,255,255,.7)', heavy ? 6 : 3);
-            spawnPopup(e.x, e.y - 10, '+' + gained + (mult > 1 ? ' ×' + mult : ''), mult > 1 ? '#fbbf24' : '#e2e8f0', mult > 1 ? 17 : 14);
-            shake(heavy ? 24 : 6.5);
-            hitStop(heavy ? .14 : .045);
-            if (heavy) {
-              state.bossDone = false;
-              flash(.6); slowmo(.32, .9);
-              spawnRing(e.x, e.y, 340, .9, 'rgba(253,230,138,.8)', 10);
-              sfxBigBoom();
-            } else {
-              flash(.07);
-              sfxKill(state.combo);
-            }
-            if (Math.random() < ENEMY_KINDS[e.kind].drop) dropPowerup(e.x, e.y);
+            killEnemy(e, false);
           } else {
             // 未打死:闪白 + 挤压 + 沿子弹方向弹开一点,让每一发都有回应
             e.flash = .07;
@@ -554,7 +761,7 @@
             spawnImpact(b.x, b.y, -Math.PI / 2, heavy ? 4 : 6, '#e0f2fe');
             if (heavy) spawnRing(b.x, b.y, 26, .18, 'rgba(224,242,254,.8)', 2);
             shake(heavy ? 2.2 : 1.8);
-            hitStop(.014);
+            if (state.hitStop <= 0) hitStop(.014);
             sfxThock();
           }
           break;
@@ -577,7 +784,9 @@
       for (const e of enemies) {
         if (!e.alive) continue;
         if (hit({ x: player.x, y: player.y, w: player.w * .7, h: player.h * .7 }, e)) {
-          e.alive = false; boom(e.x, e.y, 14, e.color, 1); damagePlayer(); break;
+          if (e.kind === 'boss') { e.flash = .07; e.squash = 1; }
+          else { e.alive = false; boom(e.x, e.y, 14, e.color, 1); }
+          damagePlayer(); break;
         }
       }
     }
@@ -646,10 +855,21 @@
     }
   }
 
-  // ===== 绘制 =====
+  // ===== 绘制 (三层视差星空) =====
   const stars = [];
-  for (let i = 0; i < 90; i++) {
-    stars.push({ x: Math.random() * W, y: Math.random() * H, v: rand(18, 130), r: rand(.4, 1.6), a: rand(.25, .9) });
+  const STAR_LAYERS = [
+    { count: 42, vMin: 16, vMax: 36, rMin: .6, rMax: 1.0, aMin: .2, aMax: .45, color: '#93c5fd' },
+    { count: 34, vMin: 45, vMax: 78, rMin: .9, rMax: 1.3, aMin: .4, aMax: .7, color: '#dbeafe' },
+    { count: 18, vMin: 90, vMax: 145, rMin: 1.3, rMax: 1.8, aMin: .6, aMax: .95, color: '#f8fafc' }
+  ];
+  for (const l of STAR_LAYERS) {
+    for (let i = 0; i < l.count; i++) {
+      stars.push({
+        x: Math.random() * W, y: Math.random() * H,
+        v: rand(l.vMin, l.vMax), r: rand(l.rMin, l.rMax),
+        a: rand(l.aMin, l.aMax), color: l.color
+      });
+    }
   }
 
   function drawPlane(x, y, w, h, color, accent) {
@@ -694,27 +914,228 @@
   }
 
   function enemyPath(e) {
+    const w = e.w, h = e.h;
     ctx.beginPath();
-    ctx.moveTo(0, e.h * .5);
-    ctx.lineTo(-e.w * .5, -e.h * .2);
-    ctx.lineTo(-e.w * .18, -e.h * .5);
-    ctx.lineTo(e.w * .18, -e.h * .5);
-    ctx.lineTo(e.w * .5, -e.h * .2);
+    if (e.kind === 'scout') {
+      // 轻型尖锐截击机
+      ctx.moveTo(0, h * .52);
+      ctx.lineTo(-w * .5, -h * .22);
+      ctx.lineTo(-w * .22, -h * .14);
+      ctx.lineTo(-w * .16, -h * .5);
+      ctx.lineTo(0, -h * .34);
+      ctx.lineTo(w * .16, -h * .5);
+      ctx.lineTo(w * .22, -h * .14);
+      ctx.lineTo(w * .5, -h * .22);
+    } else if (e.kind === 'weaver') {
+      // 宽翼滑翔机
+      ctx.moveTo(0, h * .46);
+      ctx.lineTo(-w * .16, h * .28);
+      ctx.lineTo(-w * .46, h * .16);
+      ctx.lineTo(-w * .54, -h * .04);
+      ctx.lineTo(-w * .48, -h * .26);
+      ctx.lineTo(-w * .22, -h * .18);
+      ctx.lineTo(-w * .16, -h * .46);
+      ctx.lineTo(0, -h * .28);
+      ctx.lineTo(w * .16, -h * .46);
+      ctx.lineTo(w * .22, -h * .18);
+      ctx.lineTo(w * .48, -h * .26);
+      ctx.lineTo(w * .54, -h * .04);
+      ctx.lineTo(w * .46, h * .16);
+      ctx.lineTo(w * .16, h * .28);
+    } else if (e.kind === 'gunner') {
+      // 双炮管重甲炮艇(顺时针绕序,与 rect 子路径同向)
+      ctx.moveTo(0, h * .44);
+      ctx.lineTo(-w * .24, h * .34);
+      ctx.lineTo(-w * .48, h * .06);
+      ctx.lineTo(-w * .44, -h * .34);
+      ctx.lineTo(-w * .26, -h * .46);
+      ctx.lineTo(w * .26, -h * .46);
+      ctx.lineTo(w * .44, -h * .34);
+      ctx.lineTo(w * .48, h * .06);
+      ctx.lineTo(w * .24, h * .34);
+      ctx.closePath();
+      const bw = w * .11, bh = h * .42;
+      for (const s of [-1, 1]) {
+        ctx.rect(s * w * .25 - bw * .5, h * .12, bw, bh);
+      }
+      return;
+    } else {
+      // Boss: 多炮台重型战舰轮廓
+      ctx.moveTo(0, h * .46);
+      ctx.lineTo(-w * .14, h * .42);
+      ctx.lineTo(-w * .22, h * .3);
+      ctx.lineTo(-w * .34, h * .34);
+      ctx.lineTo(-w * .52, h * .04);
+      ctx.lineTo(-w * .48, -h * .28);
+      ctx.lineTo(-w * .3, -h * .32);
+      ctx.lineTo(-w * .22, -h * .48);
+      ctx.lineTo(-w * .08, -h * .42);
+      ctx.lineTo(0, -h * .48);
+      ctx.lineTo(w * .08, -h * .42);
+      ctx.lineTo(w * .22, -h * .48);
+      ctx.lineTo(w * .3, -h * .32);
+      ctx.lineTo(w * .48, -h * .28);
+      ctx.lineTo(w * .52, h * .04);
+      ctx.lineTo(w * .34, h * .34);
+      ctx.lineTo(w * .22, h * .3);
+      ctx.lineTo(w * .14, h * .42);
+    }
     ctx.closePath();
+  }
+
+  function drawEnemyDetails(e) {
+    const w = e.w, h = e.h;
+    if (e.kind === 'scout') {
+      ctx.fillStyle = 'rgba(0,0,0,.42)';
+      ctx.beginPath();
+      ctx.moveTo(0, h * .24);
+      ctx.lineTo(-w * .1, -h * .02);
+      ctx.lineTo(0, -h * .22);
+      ctx.lineTo(w * .1, -h * .02);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.35)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(0, h * .44);
+      ctx.lineTo(0, h * .02);
+      ctx.stroke();
+    } else if (e.kind === 'weaver') {
+      ctx.fillStyle = 'rgba(0,0,0,.28)';
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(s * w * .2, h * .14);
+        ctx.lineTo(s * w * .45, h * .06);
+        ctx.lineTo(s * w * .42, -h * .14);
+        ctx.lineTo(s * w * .2, -h * .06);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(15,23,42,.55)';
+      ctx.beginPath();
+      ctx.ellipse(0, h * .06, w * .15, h * .14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.3)';
+      ctx.beginPath();
+      ctx.ellipse(0, h * .1, w * .08, h * .05, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (e.kind === 'gunner') {
+      // 重甲肩板
+      ctx.fillStyle = 'rgba(15,10,30,.38)';
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(s * w * .15, h * .22);
+        ctx.lineTo(s * w * .4, h * .04);
+        ctx.lineTo(s * w * .36, -h * .28);
+        ctx.lineTo(s * w * .16, -h * .34);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // 双炮管与亮色炮口环
+      const bw = w * .11, bh = h * .42;
+      for (const s of [-1, 1]) {
+        const bx = s * w * .25 - bw * .5;
+        ctx.fillStyle = '#3b2559';
+        ctx.fillRect(bx, h * .12, bw, bh);
+        ctx.fillStyle = '#f0abfc';
+        ctx.fillRect(bx - .5, h * .48, bw + 1, h * .06);
+      }
+      // 装甲座舱与尾部喷口
+      ctx.fillStyle = 'rgba(0,0,0,.45)';
+      ctx.beginPath();
+      ctx.moveTo(-w * .11, h * .14);
+      ctx.lineTo(w * .11, h * .14);
+      ctx.lineTo(w * .14, -h * .06);
+      ctx.lineTo(w * .08, -h * .2);
+      ctx.lineTo(-w * .08, -h * .2);
+      ctx.lineTo(-w * .14, -h * .06);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(15,10,30,.5)';
+      ctx.fillRect(-w * .2, -h * .44, w * .12, h * .08);
+      ctx.fillRect(w * .08, -h * .44, w * .12, h * .08);
+    } else {
+      // Boss: 分层装甲板
+      ctx.fillStyle = 'rgba(20,6,18,.38)';
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(s * w * .18, h * .22);
+        ctx.lineTo(s * w * .46, h * .02);
+        ctx.lineTo(s * w * .42, -h * .22);
+        ctx.lineTo(s * w * .2, -h * .28);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.strokeStyle = 'rgba(255,255,255,.16)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.rect(-w * .15, -h * .3, w * .3, h * .6);
+      ctx.stroke();
+
+      // 4 座炮台 (左右外翼 + 左右前内侧)
+      const turrets = [
+        { x: -w * .38, y: h * .04, r: 5.5, len: 10 },
+        { x: w * .38, y: h * .04, r: 5.5, len: 10 },
+        { x: -w * .2, y: h * .28, r: 5, len: 9 },
+        { x: w * .2, y: h * .28, r: 5, len: 9 }
+      ];
+      for (const t of turrets) {
+        ctx.fillStyle = '#4a1228';
+        ctx.fillRect(t.x - 2.2, t.y, 4.4, t.len);
+        ctx.fillStyle = '#fca5a5';
+        ctx.fillRect(t.x - 1.8, t.y + t.len - 2.5, 3.6, 2.5);
+        ctx.fillStyle = '#2a0a18';
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,.22)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      // 中央装甲护环 + 呼吸发光核心
+      const cy = h * .02;
+      ctx.fillStyle = '#240814';
+      ctx.beginPath();
+      ctx.arc(0, cy, 12.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      const hpRatio = Math.max(0, e.hp / e.maxHp);
+      const pulse = 0.78 + Math.sin(state.time * (5 + (1 - hpRatio) * 8)) * 0.22;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const glowR = 20 * pulse;
+      const cg = ctx.createRadialGradient(0, cy, 2, 0, cy, glowR);
+      cg.addColorStop(0, '#ffffff');
+      cg.addColorStop(0.35, hpRatio < 0.4 ? '#fef08a' : '#fde68a');
+      cg.addColorStop(0.7, 'rgba(255,77,109,.65)');
+      cg.addColorStop(1, 'rgba(255,77,109,0)');
+      ctx.fillStyle = cg;
+      ctx.beginPath();
+      ctx.arc(0, cy, glowR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, cy, 5 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   function drawEnemy(e) {
     const sq = e.squash > 0 ? e.squash * .16 : 0;
     ctx.save();
     ctx.translate(e.x, e.y);
+    if (e.pattern === 'sweep' || e.pattern === 'pincer') {
+      ctx.rotate(clamp(-e.vx / 260, -0.45, 0.45));
+    } else if (e.kind === 'weaver') {
+      ctx.rotate(-Math.cos(e.t * 2.4) * .14);
+    }
     ctx.scale(1 + sq, 1 - sq);          // 受击挤压回弹
     ctx.fillStyle = e.color;
     enemyPath(e);
     ctx.fill();
-    ctx.fillStyle = 'rgba(0,0,0,.35)';
-    ctx.beginPath();
-    ctx.ellipse(0, -e.h * .05, e.w * .13, e.h * .18, 0, 0, Math.PI * 2);
-    ctx.fill();
+    drawEnemyDetails(e);
     if (e.flash > 0) {                  // 受击闪白:每一发子弹都要看得见
       ctx.globalAlpha = Math.min(1, e.flash / .07) * .95;
       ctx.fillStyle = '#ffffff';
@@ -724,27 +1145,84 @@
     }
     ctx.restore();
 
-    if (e.kind === 'boss' && e.hp < e.maxHp) {
-      const bw = 160, bx = W / 2 - bw / 2;
-      ctx.fillStyle = 'rgba(255,255,255,.15)';
-      ctx.fillRect(bx, 14, bw, 7);
-      ctx.fillStyle = '#ff4d6d';
-      ctx.fillRect(bx, 14, bw * (e.hp / e.maxHp), 7);
+    if (e.kind !== 'boss' && e.maxHp > 1 && e.hp < e.maxHp) {
+      const bw = Math.round(e.w * .85), bx = e.x - bw / 2, by = e.y - e.h * .65;
+      ctx.fillStyle = 'rgba(4,6,14,.75)';
+      ctx.fillRect(bx - 1, by - 1, bw + 2, 5);
+      ctx.fillStyle = 'rgba(255,255,255,.7)';
+      ctx.fillRect(bx, by, bw * Math.max(0, e.dispHp / e.maxHp), 3);
+      ctx.fillStyle = e.color;
+      ctx.fillRect(bx, by, bw * Math.max(0, e.hp / e.maxHp), 3);
     }
+
+    if (e.kind === 'boss' && e.y > 0) {
+      const bw = 176, bx = W / 2 - bw / 2, by = 14;
+      ctx.fillStyle = 'rgba(4,6,14,.75)';
+      ctx.fillRect(bx - 2, by - 2, bw + 4, 11);
+      ctx.fillStyle = 'rgba(255,255,255,.12)';
+      ctx.fillRect(bx, by, bw, 7);
+      ctx.fillStyle = 'rgba(255,255,255,.78)';
+      ctx.fillRect(bx, by, bw * Math.max(0, e.dispHp / e.maxHp), 7);
+      ctx.fillStyle = e.enraged ? '#fbbf24' : '#ff4d6d';
+      ctx.fillRect(bx, by, bw * Math.max(0, e.hp / e.maxHp), 7);
+      ctx.strokeStyle = 'rgba(255,255,255,.28)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx - .5, by - .5, bw + 1, 8);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.font = 'bold 10px -apple-system, PingFang SC, sans-serif';
+      ctx.fillStyle = e.enraged ? '#fde68a' : '#fca5a5';
+      ctx.fillText(e.enraged ? 'BOSS 狂暴' : 'BOSS', W / 2, by + 11);
+    }
+  }
+
+  function drawBossWarning() {
+    if (state.bossWarn <= 0 || state.mode !== 'playing') return;
+    const pulse = .45 + .55 * (.5 + .5 * Math.sin(state.time * 12.5));
+    const y = H * .34, h = 64;
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    ctx.fillStyle = 'rgba(127,29,29,.68)';
+    ctx.fillRect(0, y, W, h);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(0, y, W, 3);
+    ctx.fillRect(0, y + h - 3, W, 3);
+    // 两侧斜纹警示边带
+    ctx.fillStyle = 'rgba(253,230,138,.85)';
+    const offset = (state.time * 80) % 24;
+    for (let x = -24 + offset; x < W + 24; x += 24) {
+      ctx.fillRect(x, y + 4, 10, 3);
+      ctx.fillRect(W - x - 10, y + h - 7, 10, 3);
+    }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = 'bold 24px -apple-system, PingFang SC, sans-serif';
+    ctx.fillStyle = '#fef08a';
+    ctx.fillText('⚠ WARNING ⚠', W / 2, y + 24);
+    ctx.font = 'bold 11px -apple-system, sans-serif';
+    ctx.fillStyle = '#fecaca';
+    ctx.fillText('BOSS APPROACHING', W / 2, y + 46);
+    ctx.restore();
   }
 
   function render() {
     ctx.clearRect(0, 0, W, H);
     ctx.save();
-    if (state.shake > 0) ctx.translate(rand(-state.shake, state.shake) * .4, rand(-state.shake, state.shake) * .4);
+    if (state.trauma > 0) {
+      const s = state.trauma * state.trauma;
+      const ox = Math.sin(state.shakePhase * 1.7) * 11 * s;
+      const oy = Math.sin(state.shakePhase * 2.3) * 8 * s;
+      const rot = Math.sin(state.shakePhase * 1.1) * 0.028 * s;
+      ctx.translate(W / 2 + ox, H / 2 + oy);
+      ctx.rotate(rot);
+      ctx.translate(-W / 2, -H / 2);
+    }
 
     // 背景
     const g = ctx.createLinearGradient(0, 0, 0, H);
     g.addColorStop(0, '#0a1030'); g.addColorStop(1, '#04060e');
-    ctx.fillStyle = g; ctx.fillRect(-20, -20, W + 40, H + 40);
+    ctx.fillStyle = g; ctx.fillRect(-30, -30, W + 60, H + 60);
     for (const s of stars) {
       ctx.globalAlpha = s.a;
-      ctx.fillStyle = '#dbeafe';
+      ctx.fillStyle = s.color;
       ctx.fillRect(s.x, s.y, s.r, s.r * 2.2);
     }
     ctx.globalAlpha = 1;
@@ -795,7 +1273,8 @@
         }
         drawPlane(0, 0, player.w, player.h, '#e2e8f0', '#38bdf8');
         if (player.shield > 0) {
-          ctx.strokeStyle = 'rgba(34,211,238,' + (0.35 + Math.sin(state.time * 8) * 0.2) + ')';
+          const freq = player.shield < 1.5 ? 24 : 8;
+          ctx.strokeStyle = 'rgba(34,211,238,' + (0.35 + Math.sin(state.time * freq) * 0.25) + ')';
           ctx.lineWidth = 2;
           ctx.beginPath(); ctx.arc(0, 0, 26, 0, Math.PI * 2); ctx.stroke();
         }
@@ -872,9 +1351,10 @@
       ctx.fillRect(0, 0, W, H);
     }
 
+    drawBossWarning();
     drawHud();
-    if (state.mode === 'menu') drawOverlay('打飞机', '方向键 / WASD 移动 · 空格或按住屏幕射击', '点击或按回车开始');
-    if (state.mode === 'paused') drawOverlay('已暂停', 'P 继续 · R 重新开始', '');
+    if (state.mode === 'menu') drawOverlay('打飞机', '方向键 / WASD 移动 · 空格或按住屏幕射击', '点击或按回车开始', '击杀 15 敌充能 · 按 B 键释放炸弹大招');
+    if (state.mode === 'paused') drawOverlay('已暂停', '点击屏幕或按 P 继续 · R 重新开始', '');
     if (state.mode === 'over') drawOverlay('游戏结束', '得分 ' + state.score + ' · 最高 ' + state.best, '点击或按 R 再来一局');
   }
 
@@ -886,6 +1366,32 @@
     ctx.font = '11px -apple-system, PingFang SC, sans-serif';
     ctx.fillStyle = '#7c8bb8';
     ctx.fillText('最高 ' + state.best + '   第 ' + state.level + ' 关', 14, 36);
+
+    // 炸弹大招充能条
+    const ready = state.bombCharge >= BOMB_KILLS;
+    const ratio = clamp(state.bombCharge / BOMB_KILLS, 0, 1);
+    const bx = 14, by = 54, bw = 116, bh = 8;
+    ctx.fillStyle = 'rgba(124,139,184,.22)';
+    ctx.fillRect(bx, by, bw, bh);
+    if (ready) {
+      const pulse = .75 + Math.sin(state.time * 8) * .25;
+      ctx.fillStyle = 'rgba(253,230,138,' + pulse + ')';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = 'rgba(253,230,138,' + pulse + ')';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx - .5, by - .5, bw + 1, bh + 1);
+      ctx.font = 'bold 11px -apple-system, PingFang SC, sans-serif';
+      ctx.fillStyle = '#fde68a';
+      ctx.globalAlpha = pulse;
+      ctx.fillText('★ 大招就绪 [B]', bx, by + 12);
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(bx, by, bw * ratio, bh);
+      ctx.font = '11px -apple-system, PingFang SC, sans-serif';
+      ctx.fillStyle = '#7c8bb8';
+      ctx.fillText('大招 ' + state.bombCharge + '/' + BOMB_KILLS, bx, by + 12);
+    }
 
     // 生命
     for (let i = 0; i < player.maxHp; i++) {
@@ -899,11 +1405,19 @@
       ctx.closePath(); ctx.fill();
       ctx.restore();
     }
+    let statusY = 44;
     if (player.weapon > 1) {
       ctx.fillStyle = '#f59e0b';
       ctx.font = 'bold 11px -apple-system, sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillText('火力 x' + player.weapon + '  ' + Math.ceil(player.weaponTimer) + 's', W - 14, 44);
+      ctx.fillText('火力 x' + player.weapon + '  ' + Math.ceil(player.weaponTimer) + 's', W - 14, statusY);
+      statusY += 16;
+    }
+    if (player.shield > 0) {
+      ctx.fillStyle = '#22d3ee';
+      ctx.font = 'bold 11px -apple-system, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('护盾 ' + Math.ceil(player.shield) + 's', W - 14, statusY);
     }
     // 连击:越高越亮越大,配合音效音高上升
     if (state.combo >= 2) {
@@ -917,28 +1431,58 @@
       ctx.fillStyle = mult >= 3 ? '#f87171' : mult >= 2 ? '#fbbf24' : '#e2e8f0';
       ctx.fillText(state.combo + ' 连击 ×' + mult, W / 2, 66);
     }
+
+    // 右下角静音开关按钮
+    const mx = W - 44, my = H - 32, mw = 32, mh = 22;
+    ctx.fillStyle = 'rgba(15,23,42,.65)';
+    ctx.fillRect(mx, my, mw, mh);
+    ctx.strokeStyle = state.muted ? 'rgba(248,113,113,.55)' : 'rgba(125,211,252,.4)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(mx + .5, my + .5, mw - 1, mh - 1);
+    ctx.fillStyle = state.muted ? '#f87171' : '#e2e8f0';
+    ctx.beginPath();
+    ctx.moveTo(mx + 7, my + 8); ctx.lineTo(mx + 11, my + 8); ctx.lineTo(mx + 16, my + 4);
+    ctx.lineTo(mx + 16, my + 18); ctx.lineTo(mx + 11, my + 14); ctx.lineTo(mx + 7, my + 14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = state.muted ? '#f87171' : '#38bdf8';
+    ctx.lineWidth = 1.5;
+    if (state.muted) {
+      ctx.beginPath();
+      ctx.moveTo(mx + 20, my + 7); ctx.lineTo(mx + 26, my + 15);
+      ctx.moveTo(mx + 26, my + 7); ctx.lineTo(mx + 20, my + 15);
+      ctx.stroke();
+    } else {
+      ctx.beginPath(); ctx.arc(mx + 18, my + 11, 4, -.7, .7); ctx.stroke();
+      ctx.beginPath(); ctx.arc(mx + 18, my + 11, 7, -.7, .7); ctx.stroke();
+    }
   }
 
-  function drawOverlay(title, line1, line2) {
+  function drawOverlay(title, line1, line2, extra) {
     ctx.fillStyle = 'rgba(4,6,14,.72)';
     ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#e2e8f0';
     ctx.font = 'bold 40px -apple-system, PingFang SC, sans-serif';
-    ctx.fillText(title, W / 2, H / 2 - 60);
+    ctx.fillText(title, W / 2, H / 2 - 74);
     ctx.font = '14px -apple-system, PingFang SC, sans-serif';
     ctx.fillStyle = '#9fb0d8';
-    ctx.fillText(line1, W / 2, H / 2 - 6);
+    ctx.fillText(line1, W / 2, H / 2 - 18);
+    if (extra) {
+      ctx.fillStyle = '#fde68a';
+      ctx.font = 'bold 14px -apple-system, PingFang SC, sans-serif';
+      ctx.fillText(extra, W / 2, H / 2 + 10);
+    }
     if (line2) {
       ctx.fillStyle = '#38bdf8';
       ctx.font = 'bold 16px -apple-system, PingFang SC, sans-serif';
       ctx.globalAlpha = .6 + Math.sin(state.time * 4) * .4;
-      ctx.fillText(line2, W / 2, H / 2 + 34);
+      ctx.fillText(line2, W / 2, H / 2 + (extra ? 48 : 34));
       ctx.globalAlpha = 1;
     }
     ctx.fillStyle = '#5b6a92';
     ctx.font = '12px -apple-system, PingFang SC, sans-serif';
-    ctx.fillText('P 暂停 · R 重开', W / 2, H - 40);
+    ctx.fillText('P 暂停 · R 重开 · B 炸弹大招 · M 静音', W / 2, H - 40);
   }
 
   // ===== 主循环:delta time 驱动,单帧上限防止卡顿后暴走 =====
@@ -978,7 +1522,7 @@
       timeScale: state.timeScale, flash: +state.flash.toFixed(2),
       hurt: +state.hurt.toFixed(2), combo: state.combo
     }),
-    start, reset, togglePause, spawnEnemy,
+    start, reset, togglePause, spawnEnemy, spawnFormation, triggerBomb,
     press: (k, down) => { keys[k.toLowerCase()] = down; },
     setPointer: (x, y, down) => { input.px = x; input.py = y; input.pointerDown = down; }
   };
