@@ -1,0 +1,696 @@
+[gd_scene load_steps=16 format=3]
+
+[ext_resource type="Script" path="res://scripts/Main.gd" id="1_main"]
+[ext_resource type="Texture2D" path="res://assets/sprites/space_bg.png" id="2_bg"]
+[ext_resource type="Shader" path="res://shaders/bg_scroll.gdshader" id="3_bgsh"]
+[ext_resource type="Script" path="res://scripts/Player.gd" id="4_player"]
+[ext_resource type="Texture2D" path="res://assets/sprites/player_ship.png" id="5_pship"]
+[ext_resource type="Script" path="res://scripts/HUD.gd" id="6_hud"]
+[ext_resource type="Script" path="res://scripts/UpgradeCard.gd" id="7_ucard"]
+[ext_resource type="Script" path="res://scripts/SpaceBackdrop.gd" id="8_backdrop"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_bg"]
+shader = ExtResource("3_bgsh")
+shader_parameter/scroll_speed = 0.06
+shader_parameter/time_offset = 0.0
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_player"]
+radius = 9.0
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_graze"]
+radius = 28.0
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_panel"]
+bg_color = Color(0.03, 0.05, 0.12, 0.88)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0.25, 0.72, 0.98, 0.55)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
+content_margin_left = 24.0
+content_margin_top = 24.0
+content_margin_right = 24.0
+content_margin_bottom = 24.0
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_hp"]
+bg_color = Color(0.95, 0.25, 0.42, 1)
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_combo"]
+bg_color = Color(1, 0.82, 0.25, 1)
+corner_radius_top_left = 2
+corner_radius_top_right = 2
+corner_radius_bottom_right = 2
+corner_radius_bottom_left = 2
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_chrono"]
+bg_color = Color(0.42, 0.78, 1, 1)
+corner_radius_top_left = 3
+corner_radius_top_right = 3
+corner_radius_bottom_right = 3
+corner_radius_bottom_left = 3
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1_main")
+
+[node name="Background" type="Sprite2D" parent="."]
+z_index = -20
+material = SubResource("ShaderMaterial_bg")
+position = Vector2(-22, -26)
+scale = Vector2(1.42, 1.42)
+texture = ExtResource("2_bg")
+centered = false
+
+[node name="SpaceBackdrop" type="Node2D" parent="."]
+z_index = -15
+script = ExtResource("8_backdrop")
+
+[node name="Camera2D" type="Camera2D" parent="."]
+position = Vector2(320, 480)
+
+[node name="WorldLayer" type="Node2D" parent="."]
+
+[node name="FxLayer" type="Node2D" parent="."]
+
+[node name="Player" type="Area2D" parent="."]
+position = Vector2(320, 840)
+script = ExtResource("4_player")
+
+[node name="Sprite2D" type="Sprite2D" parent="Player"]
+scale = Vector2(0.11, 0.11)
+texture = ExtResource("5_pship")
+
+[node name="WingmanL" type="Sprite2D" parent="Player"]
+visible = false
+position = Vector2(-38, 12)
+scale = Vector2(0.115, 0.115)
+
+[node name="WingmanR" type="Sprite2D" parent="Player"]
+visible = false
+position = Vector2(38, 12)
+scale = Vector2(0.115, 0.115)
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Player"]
+shape = SubResource("CircleShape2D_player")
+
+[node name="GrazeArea" type="Area2D" parent="Player"]
+collision_layer = 0
+collision_mask = 4
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Player/GrazeArea"]
+shape = SubResource("CircleShape2D_graze")
+
+[node name="ThrusterL" type="CPUParticles2D" parent="Player"]
+position = Vector2(-5, 16)
+amount = 14
+lifetime = 0.22
+direction = Vector2(0, 1)
+spread = 16.0
+gravity = Vector2(0, 0)
+initial_velocity_min = 90.0
+initial_velocity_max = 140.0
+scale_amount_min = 2.0
+scale_amount_max = 4.0
+color = Color(0.42, 0.88, 1, 0.85)
+
+[node name="ThrusterR" type="CPUParticles2D" parent="Player"]
+position = Vector2(5, 16)
+amount = 14
+lifetime = 0.22
+direction = Vector2(0, 1)
+spread = 16.0
+gravity = Vector2(0, 0)
+initial_velocity_min = 90.0
+initial_velocity_max = 140.0
+scale_amount_min = 2.0
+scale_amount_max = 4.0
+color = Color(0.42, 0.88, 1, 0.85)
+
+[node name="OverlayLayer" type="CanvasLayer" parent="."]
+layer = 5
+
+[node name="FlashRect" type="ColorRect" parent="OverlayLayer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(1, 1, 1, 0)
+
+[node name="OverdriveRect" type="ColorRect" parent="OverlayLayer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.15, 0.85, 1, 0)
+
+[node name="BulletTimeRect" type="ColorRect" parent="OverlayLayer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.12, 0.22, 0.58, 0)
+
+[node name="HUD" type="CanvasLayer" parent="."]
+layer = 10
+script = ExtResource("6_hud")
+
+[node name="TopBar" type="Control" parent="HUD"]
+layout_mode = 3
+anchors_preset = 10
+anchor_right = 1.0
+offset_bottom = 80.0
+grow_horizontal = 2
+mouse_filter = 2
+
+[node name="LeftPod" type="Panel" parent="HUD/TopBar"]
+layout_mode = 0
+offset_left = 10.0
+offset_top = 8.0
+offset_right = 216.0
+offset_bottom = 74.0
+mouse_filter = 2
+
+[node name="RightPod" type="Panel" parent="HUD/TopBar"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -216.0
+offset_top = 8.0
+offset_right = -10.0
+offset_bottom = 74.0
+grow_horizontal = 0
+mouse_filter = 2
+
+[node name="ScoreLabel" type="Label" parent="HUD/TopBar"]
+layout_mode = 0
+offset_left = 20.0
+offset_top = 12.0
+offset_right = 208.0
+offset_bottom = 35.0
+theme_override_colors/font_color = Color(0.95, 0.98, 1, 1)
+theme_override_font_sizes/font_size = 18
+text = "得分 0"
+
+[node name="BestLabel" type="Label" parent="HUD/TopBar"]
+visible = false
+layout_mode = 0
+offset_left = 20.0
+offset_top = 34.0
+offset_right = 178.0
+offset_bottom = 50.0
+theme_override_colors/font_color = Color(0.58, 0.72, 0.94, 0.85)
+theme_override_font_sizes/font_size = 11
+text = "最高 0"
+
+[node name="GrazeLabel" type="Label" parent="HUD/TopBar"]
+visible = false
+layout_mode = 0
+offset_left = 20.0
+offset_top = 52.0
+offset_right = 152.0
+offset_bottom = 68.0
+theme_override_colors/font_color = Color(0.45, 0.95, 1, 0.9)
+theme_override_font_sizes/font_size = 11
+text = "擦弹 0"
+
+[node name="CritLabel" type="Label" parent="HUD/TopBar"]
+layout_mode = 0
+offset_left = 20.0
+offset_top = 36.0
+offset_right = 208.0
+offset_bottom = 52.0
+theme_override_colors/font_color = Color(0.95, 0.86, 0.45, 0.92)
+theme_override_font_sizes/font_size = 11
+text = "最高 0 · 暴击 3%"
+
+[node name="WeatherLabel" type="Label" parent="HUD/TopBar"]
+layout_mode = 0
+offset_left = 20.0
+offset_top = 53.0
+offset_right = 208.0
+offset_bottom = 70.0
+theme_override_colors/font_color = Color(0.65, 0.88, 1, 0.92)
+theme_override_font_sizes/font_size = 11
+text = "🌠 太阳风 · 暴击+5%"
+
+[node name="OverdriveLabel" type="Label" parent="HUD/TopBar"]
+visible = false
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -150.0
+offset_top = 78.0
+offset_right = 150.0
+offset_bottom = 99.0
+grow_horizontal = 2
+theme_override_colors/font_color = Color(0.35, 1, 0.9, 1)
+theme_override_font_sizes/font_size = 12
+text = "⚡ 超频过载 8.0s ⚡"
+horizontal_alignment = 1
+
+[node name="LevelLabel" type="Label" parent="HUD/TopBar"]
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -56.0
+offset_top = 11.0
+offset_right = 56.0
+offset_bottom = 32.0
+grow_horizontal = 2
+theme_override_colors/font_color = Color(0.48, 0.92, 1, 1)
+theme_override_font_sizes/font_size = 14
+text = "✦ 第 1 关 ✦"
+horizontal_alignment = 1
+
+[node name="ComboLabel" type="Label" parent="HUD/TopBar"]
+visible = false
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -64.0
+offset_top = 32.0
+offset_right = 64.0
+offset_bottom = 52.0
+grow_horizontal = 2
+pivot_offset = Vector2(64, 10)
+theme_override_colors/font_color = Color(1, 0.86, 0.30, 1)
+theme_override_font_sizes/font_size = 15
+text = "2 连击!"
+horizontal_alignment = 1
+
+[node name="ComboBar" type="ProgressBar" parent="HUD/TopBar"]
+visible = false
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -48.0
+offset_top = 54.0
+offset_right = 48.0
+offset_bottom = 59.0
+grow_horizontal = 2
+theme_override_styles/fill = SubResource("StyleBoxFlat_combo")
+max_value = 2.8
+show_percentage = false
+
+[node name="HPLabel" type="Label" parent="HUD/TopBar"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -208.0
+offset_top = 11.0
+offset_right = -20.0
+offset_bottom = 36.0
+grow_horizontal = 0
+theme_override_colors/font_color = Color(0.98, 0.44, 0.52, 1)
+theme_override_font_sizes/font_size = 18
+text = "♥ ♥ ♥"
+horizontal_alignment = 2
+
+[node name="WeaponBar" type="ProgressBar" parent="HUD/TopBar"]
+visible = false
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -132.0
+offset_top = 38.0
+offset_right = -20.0
+offset_bottom = 45.0
+grow_horizontal = 0
+show_percentage = false
+
+[node name="ElementLabel" type="Label" parent="HUD/TopBar"]
+visible = false
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -208.0
+offset_top = 51.0
+offset_right = -20.0
+offset_bottom = 70.0
+grow_horizontal = 0
+theme_override_font_sizes/font_size = 12
+text = "🍃 疾风 1级"
+horizontal_alignment = 2
+
+[node name="BossBox" type="VBoxContainer" parent="HUD"]
+visible = false
+anchors_preset = 10
+anchor_right = 1.0
+offset_left = 36.0
+offset_top = 80.0
+offset_right = -36.0
+offset_bottom = 110.0
+grow_horizontal = 2
+mouse_filter = 2
+
+[node name="BossName" type="Label" parent="HUD/BossBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.42, 0.52, 1)
+theme_override_font_sizes/font_size = 12
+text = "无畏母舰首领"
+horizontal_alignment = 1
+
+[node name="BossHPBar" type="ProgressBar" parent="HUD/BossBox"]
+custom_minimum_size = Vector2(0, 10)
+layout_mode = 2
+theme_override_styles/fill = SubResource("StyleBoxFlat_hp")
+show_percentage = false
+
+[node name="WarningLabel" type="Label" parent="HUD"]
+visible = false
+anchors_preset = 14
+anchor_top = 0.5
+anchor_right = 1.0
+anchor_bottom = 0.5
+offset_left = 12.0
+offset_top = -120.0
+offset_right = -12.0
+offset_bottom = -64.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.28, 0.42, 1)
+theme_override_font_sizes/font_size = 20
+text = "⚠ 警告：首领战舰接近 ⚠"
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 2
+
+[node name="BottomDock" type="Panel" parent="HUD"]
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 12.0
+offset_top = -54.0
+offset_right = -12.0
+offset_bottom = -8.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+
+[node name="BottomBar" type="HBoxContainer" parent="HUD"]
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 20.0
+offset_top = -48.0
+offset_right = -20.0
+offset_bottom = -14.0
+grow_horizontal = 2
+grow_vertical = 0
+theme_override_constants/separation = 8
+
+[node name="BombButton" type="Button" parent="HUD/BottomBar"]
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+theme_override_font_sizes/font_size = 11
+disabled = true
+text = "核爆 0/15"
+
+[node name="FormationButton" type="Button" parent="HUD/BottomBar"]
+custom_minimum_size = Vector2(92, 0)
+layout_mode = 2
+focus_mode = 0
+theme_override_font_sizes/font_size = 11
+text = "⚔ 尖刀 [Q]"
+
+[node name="ChronoBox" type="VBoxContainer" parent="HUD/BottomBar"]
+custom_minimum_size = Vector2(98, 0)
+layout_mode = 2
+theme_override_constants/separation = 3
+alignment = 1
+
+[node name="ChronoLabel" type="Label" parent="HUD/BottomBar/ChronoBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.86, 1, 0.95)
+theme_override_font_sizes/font_size = 10
+text = "时缓 50% [Shift]"
+horizontal_alignment = 1
+
+[node name="ChronoBar" type="ProgressBar" parent="HUD/BottomBar/ChronoBox"]
+custom_minimum_size = Vector2(0, 8)
+layout_mode = 2
+theme_override_styles/fill = SubResource("StyleBoxFlat_chrono")
+value = 50.0
+show_percentage = false
+
+[node name="AutoFireButton" type="Button" parent="HUD/BottomBar"]
+custom_minimum_size = Vector2(54, 0)
+layout_mode = 2
+focus_mode = 0
+theme_override_font_sizes/font_size = 11
+text = "连射"
+
+[node name="MuteButton" type="Button" parent="HUD/BottomBar"]
+custom_minimum_size = Vector2(34, 0)
+layout_mode = 2
+focus_mode = 0
+text = "🔊"
+
+[node name="PauseButton" type="Button" parent="HUD/BottomBar"]
+custom_minimum_size = Vector2(34, 0)
+layout_mode = 2
+focus_mode = 0
+text = "⏸"
+
+[node name="MenuOverlay" type="PanelContainer" parent="HUD"]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -190.0
+offset_top = -180.0
+offset_right = 190.0
+offset_bottom = 180.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_panel")
+
+[node name="VBox" type="VBoxContainer" parent="HUD/MenuOverlay"]
+layout_mode = 2
+theme_override_constants/separation = 14
+alignment = 1
+
+[node name="TitleLabel" type="Label" parent="HUD/MenuOverlay/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.48, 0.88, 1, 1)
+theme_override_font_sizes/font_size = 28
+text = "星际战机"
+horizontal_alignment = 1
+
+[node name="SubtitleLabel" type="Label" parent="HUD/MenuOverlay/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.76, 0.85, 1, 0.85)
+theme_override_font_sizes/font_size = 14
+text = "雷霆空战 · 全息强化版"
+horizontal_alignment = 1
+
+[node name="ControlsLabel" type="Label" parent="HUD/MenuOverlay/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.8, 0.86, 0.96, 0.9)
+theme_override_font_sizes/font_size = 12
+text = "移动: 鼠标/触控拖拽 或 WASD / 方向键
+冲刺吞弹反击 / 轰飞陨石: 空格 / 鼠标右键
+时缓 & 松手聚能轨炮: 按住 Shift 蓄满松开
+切换副机阵型 (尖刀/环卫/浮游炮): Q / 滚轮
+全屏核爆: B / E   |   连射: F   |   暂停: P"
+horizontal_alignment = 1
+
+[node name="StartButton" type="Button" parent="HUD/MenuOverlay/VBox"]
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "开始出击  [回车]"
+
+[node name="PauseOverlay" type="PanelContainer" parent="HUD"]
+visible = false
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -150.0
+offset_top = -110.0
+offset_right = 150.0
+offset_bottom = 110.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_panel")
+
+[node name="VBox" type="VBoxContainer" parent="HUD/PauseOverlay"]
+layout_mode = 2
+theme_override_constants/separation = 14
+alignment = 1
+
+[node name="PauseTitle" type="Label" parent="HUD/PauseOverlay/VBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 24
+text = "游戏暂停"
+horizontal_alignment = 1
+
+[node name="ResumeButton" type="Button" parent="HUD/PauseOverlay/VBox"]
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+text = "继续游戏  [P]"
+
+[node name="RestartButton" type="Button" parent="HUD/PauseOverlay/VBox"]
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+text = "重新开始  [R]"
+
+[node name="GameOverOverlay" type="PanelContainer" parent="HUD"]
+visible = false
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -195.0
+offset_top = -135.0
+offset_right = 195.0
+offset_bottom = 135.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_panel")
+
+[node name="VBox" type="VBoxContainer" parent="HUD/GameOverOverlay"]
+layout_mode = 2
+theme_override_constants/separation = 16
+alignment = 1
+
+[node name="OverTitle" type="Label" parent="HUD/GameOverOverlay/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.36, 0.48, 1)
+theme_override_font_sizes/font_size = 26
+text = "任务失败"
+horizontal_alignment = 1
+
+[node name="StatsLabel" type="Label" parent="HUD/GameOverOverlay/VBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 15
+text = "得分: 0"
+horizontal_alignment = 1
+
+[node name="RetryButton" type="Button" parent="HUD/GameOverOverlay/VBox"]
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 2
+theme_override_font_sizes/font_size = 17
+text = "再来一局  [回车 / R]"
+
+[node name="UpgradeOverlay" type="Control" parent="HUD"]
+visible = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Backdrop" type="ColorRect" parent="HUD/UpgradeOverlay"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.02, 0.04, 0.1, 0.78)
+
+[node name="HeaderBox" type="VBoxContainer" parent="HUD/UpgradeOverlay"]
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -220.0
+offset_top = 116.0
+offset_right = 220.0
+offset_bottom = 190.0
+grow_horizontal = 2
+theme_override_constants/separation = 6
+alignment = 1
+
+[node name="UpgradeTitle" type="Label" parent="HUD/UpgradeOverlay/HeaderBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.55, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 22
+text = "⚡ 击败首领 · 选择战术强化 ⚡"
+horizontal_alignment = 1
+
+[node name="UpgradeSubtitle" type="Label" parent="HUD/UpgradeOverlay/HeaderBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.72, 0.84, 0.98, 0.9)
+theme_override_font_sizes/font_size = 12
+text = "点击卡片 或 按 [1] [2] [3] / 左右键 + 回车 装备"
+horizontal_alignment = 1
+
+[node name="CardRow" type="HBoxContainer" parent="HUD/UpgradeOverlay"]
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -268.0
+offset_top = -124.0
+offset_right = 268.0
+offset_bottom = 154.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 16
+alignment = 1
+
+[node name="Card1" type="PanelContainer" parent="HUD/UpgradeOverlay/CardRow"]
+custom_minimum_size = Vector2(166, 266)
+layout_mode = 2
+script = ExtResource("7_ucard")
+
+[node name="Card2" type="PanelContainer" parent="HUD/UpgradeOverlay/CardRow"]
+custom_minimum_size = Vector2(166, 266)
+layout_mode = 2
+script = ExtResource("7_ucard")
+
+[node name="Card3" type="PanelContainer" parent="HUD/UpgradeOverlay/CardRow"]
+custom_minimum_size = Vector2(166, 266)
+layout_mode = 2
+script = ExtResource("7_ucard")
+
+[node name="RiskContractButton" type="Button" parent="HUD/UpgradeOverlay"]
+layout_mode = 1
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -206.0
+offset_top = -132.0
+offset_right = 206.0
+offset_bottom = -94.0
+grow_horizontal = 2
+grow_vertical = 0
+focus_mode = 0
+theme_override_font_sizes/font_size = 12
+text = "🎲 高危航线契约: 关闭（点击开启：敌血+25% / 暴击+12% / 得分×1.5）"
